@@ -1,15 +1,18 @@
-// Overlay Palette: a GM menu for full-scene animated overlays (rain, fog,
-// moonlight, bats...). It reads the effect folders under Data/, groups each
-// effect's colour and intensity files into one card, and places them as tiles
-// above the tokens. The tool sits in the Tiles controls.
+// Overlay Palette: a GM menu for animated overlays (rain, fog, moonlight,
+// bats...). It reads the effect folders under Data/, groups each effect's
+// colour and intensity files into one card, and places them as tiles over the
+// scene or inside a rectangle you draw. The tool sits in the Tiles controls.
 import { DEFAULT_ROOT, DEFAULT_THUMB_ROOT, MODULE_ID } from "./constants.js";
 import { OverlayPalette } from "./palette-app.js";
 import { viewedLevelBand } from "./overlays.js";
 import { overlayElevation } from "./placement.js";
+import { registerBlendHooks } from "./blend.js";
+import { PRESETS } from "./presets.js";
 
 export * from "./constants.js";
 export * from "./catalog.js";
 export * from "./placement.js";
+export * from "./presets.js";
 export { OverlayPalette };
 
 Hooks.once("init", () => {
@@ -25,6 +28,8 @@ Hooks.once("init", () => {
     scope: "world", config: true, type: String, default: DEFAULT_THUMB_ROOT,
     filePicker: "folder"
   });
+  // Named sets of overlays, shared by every GM in the world.
+  game.settings.register(MODULE_ID, PRESETS, { scope: "world", config: false, type: Object, default: {} });
   // The last tab and add options, per GM browser.
   game.settings.register(MODULE_ID, "ui", { scope: "client", config: false, type: Object, default: {} });
 
@@ -34,15 +39,18 @@ Hooks.once("init", () => {
     restricted: true,
     onDown: () => { OverlayPalette.open(); return true; }
   });
+
+  registerBlendHooks();
 });
 
 // A card dragged onto the map goes through core's Tile drop, which merges the
 // Tiles palette defaults over our data and so resets the elevation. Lift every
-// palette overlay above the tokens however it was created.
+// palette overlay back to the layer it was placed on.
 Hooks.on("preCreateTile", (tile, data) => {
-  if (!foundry.utils.getProperty(data, `flags.${MODULE_ID}.overlay`)) return;
+  const flags = foundry.utils.getProperty(data, `flags.${MODULE_ID}`) ?? {};
+  if (!flags.overlay) return;
   if (tile.parent !== canvas?.scene) return;
-  tile.updateSource({ elevation: overlayElevation(viewedLevelBand()) });
+  tile.updateSource({ elevation: overlayElevation(viewedLevelBand(), flags.layer) });
 });
 
 Hooks.once("ready", () => {

@@ -1,8 +1,8 @@
 {
   "id": "overlay-palette",
   "title": "Overlay Palette",
-  "description": "A GM menu for full-scene animated overlays. Browse your effect folders as cards with hover previews, pick a colour and intensity, and click to cover the scene above the tokens. Fade overlays in and out from an In this scene list.",
-  "version": "0.1.0",
+  "description": "A GM menu for animated overlays. Browse your effect folders as cards with hover previews, pick a colour and intensity, then cover the scene or drag a rectangle for one corner of the art. Retint, reblend, turn, restack and fade what is up, and save a whole set as a preset you can drop on any scene.",
+  "version": "0.2.0",
   "compatibility": {
     "minimum": "14.365",
     "verified": "14.368"

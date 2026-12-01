@@ -266,3 +266,142 @@
   gap: 6px;
 }
 .overlay-palette .op-opacity input { width: 120px; }
+
+/* The look bar: what tint, blend and layer the next overlay is placed with. */
+.overlay-palette .op-bar-look {
+  padding-top: 0;
+  padding-bottom: 6px;
+}
+.overlay-palette .op-tint {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.overlay-palette .op-tint input[type="color"] {
+  width: 38px;
+  height: 28px;
+  padding: 2px;
+  flex: 0 0 auto;
+  border-radius: 5px;
+  border: 1px solid var(--op-line);
+  background: var(--op-card);
+  cursor: pointer;
+}
+.overlay-palette .op-tint-clear.is-off { opacity: 0.35; }
+
+/* Drag a rectangle for this effect: the other half of the card's thumb. */
+.overlay-palette .op-draw {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  opacity: 0;
+  transition: opacity 0.15s, transform 0.15s;
+}
+.overlay-palette .op-thumb:hover .op-draw { opacity: 1; }
+.overlay-palette .op-draw:hover {
+  background: var(--op-accent);
+  transform: scale(1.1);
+}
+
+/* Presets */
+.overlay-palette .op-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 10px 10px;
+}
+.overlay-palette .op-presets-label {
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.7;
+}
+.overlay-palette .op-presets-none {
+  font-size: 14px;
+  opacity: 0.55;
+}
+.overlay-palette .op-preset {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: var(--op-card);
+  border: 1px solid var(--op-line);
+  overflow: hidden;
+}
+.overlay-palette .op-preset-apply {
+  width: auto;
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  font-size: 15px;
+  font-weight: 600;
+  padding: 4px 6px 4px 14px;
+}
+.overlay-palette .op-preset-apply:hover { color: var(--op-accent); }
+.overlay-palette .op-preset-del {
+  padding-right: 8px;
+  opacity: 0.5;
+}
+.overlay-palette .op-preset-del:hover { opacity: 1; }
+.overlay-palette .op-preset-save {
+  width: auto;
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-size: 14px;
+}
+
+/* A scene row and the controls folded out beneath it. */
+.overlay-palette .op-row-wrap {
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+}
+.overlay-palette .op-row-wrap.is-open {
+  background: var(--op-card);
+  border: 1px solid var(--op-line);
+}
+.overlay-palette .op-row-wrap.is-open .op-row {
+  background: transparent;
+  border-color: transparent;
+}
+.overlay-palette .op-caret {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border: none;
+  background: transparent;
+  opacity: 0.6;
+}
+.overlay-palette .op-caret:hover { opacity: 1; }
+.overlay-palette .op-detail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 10px 10px 44px;
+}
+.overlay-palette .op-detail button,
+.overlay-palette .op-detail select { width: auto; flex: 0 0 auto; }
+.overlay-palette .op-detail select { max-width: 170px; }
+.overlay-palette .op-rot {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  opacity: 0.85;
+}
+.overlay-palette .op-rot input { width: 62px; flex: 0 0 auto; }

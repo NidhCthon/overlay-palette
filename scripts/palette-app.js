@@ -1,15 +1,25 @@
 // The Overlay Palette window: browse the effect folders as cards, preview a
-// loop on hover, pick a colour and intensity, and click to cover the scene or
-// drag to place. The "In this scene" tab fades, dims and removes what is up.
+// loop on hover, pick a colour and intensity, and either cover the scene or
+// drop the effect into a rectangle you drag over the map. The "In this scene"
+// tab retints, reblends, moves, restacks, fades and removes what is up, and
+// keeps named presets that put a whole set back on any scene.
 import { DEFAULT_ROOT, DEFAULT_THUMB_ROOT, MODULE_ID } from "./constants.js";
 import {
   COLORS, buildCatalog, intensitiesFor, isVideo, matchesSearch, pickVariant, thumbFor, variantLabels
 } from "./catalog.js";
-import { addOverlay, overlayDragData, removeOverlay, sceneOverlays, setOpacity, setShown } from "./overlays.js";
+import {
+  addOverlay, applyPreset, fitToScene, overlayDragData, removeOverlay, restack, sceneOverlays, sceneRect,
+  selectOnCanvas, setBlend, setLayer, setOpacity, setRect, setRotation, setShown, setTint
+} from "./overlays.js";
+import { BLENDS, LAYERS, NO_TINT, normalizeTint } from "./placement.js";
+import { allPresets, deletePreset, getPreset, savePreset } from "./presets.js";
+import { pickRect } from "./rect-picker.js";
 
-const { ApplicationV2 } = foundry.applications.api;
+const { ApplicationV2, DialogV2 } = foundry.applications.api;
 const SCENE_TAB = "__scene";
 const INTENSITY_LABEL = { "-": "Light", "": "Normal", "+": "Heavy" };
+const BLEND_LABEL = { normal: "Normal", add: "Add", screen: "Screen" };
+const LAYER_LABEL = { above: "Over the tokens", ground: "On the ground" };
 
 export function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -39,10 +49,22 @@ export class OverlayPalette extends ApplicationV2 {
       variant: OverlayPalette.#onVariant,
       intensity: OverlayPalette.#onIntensity,
       add: OverlayPalette.#onAdd,
+      draw: OverlayPalette.#onDraw,
+      clearTint: OverlayPalette.#onClearTint,
+      detail: OverlayPalette.#onDetail,
+      replace: OverlayPalette.#onReplace,
+      fit: OverlayPalette.#onFit,
+      raise: OverlayPalette.#onRaise,
+      lower: OverlayPalette.#onLower,
+      select: OverlayPalette.#onSelect,
+      rowClearTint: OverlayPalette.#onRowClearTint,
       toggle: OverlayPalette.#onToggle,
       remove: OverlayPalette.#onRemove,
       hideAll: OverlayPalette.#onHideAll,
       removeAll: OverlayPalette.#onRemoveAll,
+      savePreset: OverlayPalette.#onSavePreset,
+      applyPreset: OverlayPalette.#onApplyPreset,
+      deletePreset: OverlayPalette.#onDeletePreset,
       rescan: OverlayPalette.#onRescan
     }
   };
@@ -58,11 +80,18 @@ export class OverlayPalette extends ApplicationV2 {
   #thumbs = new Set();
   #choice = new Map();
   #query = "";
-  #ui = { tab: null, fit: "fill", hidden: false, fade: true };
+  // Which rows have their extra controls folded out, kept across re-renders.
+  #open = new Set();
+  #ui = { tab: null, fit: "fill", hidden: false, fade: true, tint: NO_TINT, blend: "normal", layer: "above" };
   #hooks = [];
 
   get root() { return game.settings.get(MODULE_ID, "root") || DEFAULT_ROOT; }
   get thumbRoot() { return game.settings.get(MODULE_ID, "thumbRoot") || DEFAULT_THUMB_ROOT; }
+
+  /** What the bar's tint, blend and layer say to do with the next overlay placed. */
+  get #look() {
+    return { tint: normalizeTint(this.#ui.tint), blend: this.#ui.blend, layer: this.#ui.layer };
+  }
 
   async _prepareContext() {
     // Saved options are read once: saving is async, so reading them on every
@@ -118,6 +147,26 @@ export class OverlayPalette extends ApplicationV2 {
   }
   #keepScroll = false;
 
+  /* -------------------------------------------- */
+  /*  Browsing                                     */
+  /* -------------------------------------------- */
+
+  #lookBarHtml() {
+    const tint = normalizeTint(this.#ui.tint);
+    return `
+      <label class="op-tint" title="Recolour the loop. White leaves its own colours alone.">
+        <input type="color" data-ui="tint" value="${tint}">
+        <button type="button" class="op-icon op-tint-clear ${tint === NO_TINT ? "is-off" : ""}" data-action="clearTint" title="No tint">
+          <i class="fa-solid fa-droplet-slash"></i></button>
+      </label>
+      <select data-ui="blend" title="Screen throws away black, which is what a white-on-black loop needs">
+        ${BLENDS.map((b) => `<option value="${b}" ${this.#ui.blend === b ? "selected" : ""}>${BLEND_LABEL[b]}</option>`).join("")}
+      </select>
+      <select data-ui="layer" title="Rain belongs over the tokens; a pool of mist belongs under them">
+        ${LAYERS.map((l) => `<option value="${l}" ${this.#ui.layer === l ? "selected" : ""}>${LAYER_LABEL[l]}</option>`).join("")}
+      </select>`;
+  }
+
   #browseHtml(folder) {
     const cards = this.#cards.filter((c) => c.folder === folder);
     return `
@@ -125,13 +174,14 @@ export class OverlayPalette extends ApplicationV2 {
         <input type="search" class="op-search" placeholder="Search ${escapeHtml(folder)}: fire, night, blue…" value="${escapeHtml(this.#query)}">
         <label title="Place it hidden, then reveal it from In this scene"><input type="checkbox" data-ui="hidden" ${this.#ui.hidden ? "checked" : ""}> Add hidden</label>
         <label title="Fade in and out instead of popping"><input type="checkbox" data-ui="fade" ${this.#ui.fade ? "checked" : ""}> Fade</label>
-        <select data-ui="fit" title="How a 16:9 loop meets a scene of another shape">
-          <option value="fill" ${this.#ui.fit === "fill" ? "selected" : ""}>Stretch to scene</option>
+        <select data-ui="fit" title="How a 16:9 loop meets an area of another shape">
+          <option value="fill" ${this.#ui.fit === "fill" ? "selected" : ""}>Stretch to fit</option>
           <option value="cover" ${this.#ui.fit === "cover" ? "selected" : ""}>Keep shape (spills past edges)</option>
         </select>
         <button type="button" class="op-icon" data-action="rescan" title="Look for new files"><i class="fa-solid fa-rotate"></i></button>
       </div>
-      <p class="op-hint">Hover to preview. Click a card to cover the scene, or drag it onto the map to drop it at its own size (hold Alt to drop it hidden).</p>
+      <div class="op-bar op-bar-look">${this.#lookBarHtml()}</div>
+      <p class="op-hint">Hover to preview. Click a card to cover the scene, use the crop button to drag a rectangle for it, or drag the card onto the map to drop it at its own size (hold Alt to drop it hidden).</p>
       <div class="op-grid">
         ${cards.map((c) => this.#cardHtml(c)).join("")}
         <p class="op-empty" hidden>Nothing matches.</p>
@@ -161,6 +211,7 @@ export class OverlayPalette extends ApplicationV2 {
           ${this.#posterHtml(v.src)}
           <video class="op-preview" muted loop playsinline preload="none"></video>
           <span class="op-add"><i class="fa-solid fa-plus"></i></span>
+          <button type="button" class="op-draw" data-action="draw" title="Drag a rectangle for it"><i class="fa-solid fa-crop-simple"></i></button>
         </div>
         <h3 title="${escapeHtml(v.file)}">${escapeHtml(card.title)}</h3>
         ${labels.length > 1 ? `<div class="op-variants">${labels.map((l) => this.#chipHtml(l, l === v.label, card)).join("")}</div>` : ""}
@@ -175,32 +226,95 @@ export class OverlayPalette extends ApplicationV2 {
     return `<button type="button" class="op-chip ${active ? "active" : ""}" data-action="variant" data-value="${escapeHtml(label)}">${dot}${escapeHtml(label || "standard")}</button>`;
   }
 
+  /* -------------------------------------------- */
+  /*  In this scene                                */
+  /* -------------------------------------------- */
+
+  #presetsHtml(count) {
+    const presets = allPresets();
+    return `
+      <div class="op-presets">
+        <span class="op-presets-label"><i class="fa-solid fa-bookmark"></i> Presets</span>
+        ${presets.length ? presets.map((p) => `
+          <span class="op-preset" data-preset="${escapeHtml(p.name)}">
+            <button type="button" class="op-preset-apply" data-action="applyPreset" title="Put its ${p.entries.length} overlays on this scene">${escapeHtml(p.name)}</button>
+            <button type="button" class="op-icon op-preset-del" data-action="deletePreset" title="Forget this preset"><i class="fa-solid fa-xmark"></i></button>
+          </span>`).join("") : `<span class="op-presets-none">none saved yet</span>`}
+        <button type="button" class="op-preset-save" data-action="savePreset" ${count ? "" : "disabled"} title="Remember the overlays on this scene under a name">
+          <i class="fa-solid fa-floppy-disk"></i> Save these as a preset</button>
+      </div>`;
+  }
+
   #sceneHtml(overlays) {
     if (!canvas?.scene) return `<p class="op-empty-scene">No scene is being viewed.</p>`;
-    if (!overlays.length) return `<p class="op-empty-scene">No overlays in <b>${escapeHtml(canvas.scene.name)}</b> yet. Add one from a folder tab.</p>`;
     return `
       <div class="op-bar">
         <span class="op-scene-name">${escapeHtml(canvas.scene.name)}</span>
         <label><input type="checkbox" data-ui="fade" ${this.#ui.fade ? "checked" : ""}> Fade</label>
-        <button type="button" data-action="hideAll"><i class="fa-solid fa-eye-slash"></i> Hide all</button>
-        <button type="button" data-action="removeAll"><i class="fa-solid fa-trash"></i> Remove all</button>
+        <button type="button" data-action="hideAll" ${overlays.length ? "" : "disabled"}><i class="fa-solid fa-eye-slash"></i> Hide all</button>
+        <button type="button" data-action="removeAll" ${overlays.length ? "" : "disabled"}><i class="fa-solid fa-trash"></i> Remove all</button>
       </div>
-      <div class="op-list">
-        ${overlays.map((t) => `
-          <div class="op-row ${t.hidden ? "is-hidden" : ""}" data-tile="${t.id}">
-            <div class="op-row-thumb">${this.#posterHtml(t.texture.src)}</div>
-            <div class="op-row-name">${escapeHtml(t.name || t.texture.src.split("/").pop())}
-              <small>${t.hidden ? "hidden from players" : "showing"}</small></div>
-            <label class="op-opacity" title="Opacity">
-              <i class="fa-solid fa-circle-half-stroke"></i>
-              <input type="range" min="0.05" max="1" step="0.05" value="${t.getFlag(MODULE_ID, "alpha") ?? t.alpha}">
-            </label>
-            <button type="button" class="op-icon" data-action="toggle" title="${t.hidden ? "Show" : "Hide"}">
-              <i class="fa-solid ${t.hidden ? "fa-eye" : "fa-eye-slash"}"></i></button>
-            <button type="button" class="op-icon" data-action="remove" title="Remove"><i class="fa-solid fa-trash"></i></button>
-          </div>`).join("")}
+      ${this.#presetsHtml(overlays.length)}
+      ${overlays.length
+        ? `<div class="op-list">${overlays.map((t) => this.#rowHtml(t)).join("")}</div>`
+        : `<p class="op-empty-scene">No overlays in <b>${escapeHtml(canvas.scene.name)}</b> yet. Add one from a folder tab, or apply a preset.</p>`}`;
+  }
+
+  #rowHtml(t) {
+    const open = this.#open.has(t.id);
+    const tint = normalizeTint(t.texture.tint);
+    const blend = t.getFlag(MODULE_ID, "blend") ?? "normal";
+    const layer = t.getFlag(MODULE_ID, "layer") ?? "above";
+    const where = LAYER_LABEL[layer].toLowerCase();
+    const note = `${t.hidden ? "hidden from players" : "showing"}, ${where}${blend === "normal" ? "" : `, ${BLEND_LABEL[blend].toLowerCase()}`}`;
+    return `
+      <div class="op-row-wrap ${open ? "is-open" : ""}" data-tile="${t.id}">
+        <div class="op-row ${t.hidden ? "is-hidden" : ""}">
+          <button type="button" class="op-caret" data-action="detail" title="${open ? "Fewer controls" : "More controls"}">
+            <i class="fa-solid ${open ? "fa-chevron-down" : "fa-chevron-right"}"></i></button>
+          <div class="op-row-thumb">${this.#posterHtml(t.texture.src)}</div>
+          <div class="op-row-name">${escapeHtml(t.name || t.texture.src.split("/").pop())}<small>${note}</small></div>
+          <label class="op-opacity" title="Opacity">
+            <i class="fa-solid fa-circle-half-stroke"></i>
+            <input type="range" min="0.05" max="1" step="0.05" value="${t.getFlag(MODULE_ID, "alpha") ?? t.alpha}">
+          </label>
+          <button type="button" class="op-icon" data-action="toggle" title="${t.hidden ? "Show" : "Hide"}">
+            <i class="fa-solid ${t.hidden ? "fa-eye" : "fa-eye-slash"}"></i></button>
+          <button type="button" class="op-icon" data-action="remove" title="Remove"><i class="fa-solid fa-trash"></i></button>
+        </div>
+        ${open ? this.#detailHtml(t, tint, blend, layer) : ""}
       </div>`;
   }
+
+  #detailHtml(t, tint, blend, layer) {
+    return `
+      <div class="op-detail">
+        <label class="op-tint" title="Recolour the loop">
+          <input type="color" data-row="tint" value="${tint}">
+          <button type="button" class="op-icon op-tint-clear ${tint === NO_TINT ? "is-off" : ""}" data-action="rowClearTint" title="No tint">
+            <i class="fa-solid fa-droplet-slash"></i></button>
+        </label>
+        <select data-row="blend" title="Screen throws away black">
+          ${BLENDS.map((b) => `<option value="${b}" ${blend === b ? "selected" : ""}>${BLEND_LABEL[b]}</option>`).join("")}
+        </select>
+        <select data-row="layer" title="Over the tokens, or on the floor under them">
+          ${LAYERS.map((l) => `<option value="${l}" ${layer === l ? "selected" : ""}>${LAYER_LABEL[l]}</option>`).join("")}
+        </select>
+        <label class="op-rot" title="Turn it on the spot">
+          <i class="fa-solid fa-rotate-right"></i>
+          <input type="number" data-row="rotation" min="0" max="359" step="1" value="${Math.round(t.rotation ?? 0)}">
+        </label>
+        <button type="button" data-action="replace" title="Drag a new rectangle for it"><i class="fa-solid fa-crop-simple"></i> Re-place</button>
+        <button type="button" data-action="fit" title="Stretch it back over the whole scene"><i class="fa-solid fa-expand"></i> Whole scene</button>
+        <button type="button" class="op-icon" data-action="raise" title="Bring forward"><i class="fa-solid fa-arrow-up"></i></button>
+        <button type="button" class="op-icon" data-action="lower" title="Send backward"><i class="fa-solid fa-arrow-down"></i></button>
+        <button type="button" class="op-icon" data-action="select" title="Select it on the map for core's own handles"><i class="fa-solid fa-crosshairs"></i></button>
+      </div>`;
+  }
+
+  /* -------------------------------------------- */
+  /*  Wiring                                       */
+  /* -------------------------------------------- */
 
   _onFirstRender() {
     const rerender = (doc) => {
@@ -232,6 +346,10 @@ export class OverlayPalette extends ApplicationV2 {
     }, 150);
   }
 
+  #saveUi() {
+    return game.settings.set(MODULE_ID, "ui", { ...this.#ui });
+  }
+
   _onRender() {
     const root = this.element;
     root.querySelector(".op-search")?.addEventListener("input", (ev) => {
@@ -250,7 +368,10 @@ export class OverlayPalette extends ApplicationV2 {
     for (const input of root.querySelectorAll("[data-ui]")) {
       input.addEventListener("change", () => {
         this.#ui[input.dataset.ui] = input.type === "checkbox" ? input.checked : input.value;
-        game.settings.set(MODULE_ID, "ui", { ...this.#ui });
+        this.#saveUi();
+        if (input.dataset.ui === "tint") {
+          root.querySelector(".op-bar-look .op-tint-clear")?.classList.toggle("is-off", normalizeTint(input.value) === NO_TINT);
+        }
       });
     }
 
@@ -258,6 +379,20 @@ export class OverlayPalette extends ApplicationV2 {
       range.addEventListener("change", () => {
         const tile = this.#tile(range);
         if (tile) setOpacity(tile, Number(range.value));
+      });
+    }
+
+    // The folded-out controls on a scene row, each acting on that one overlay.
+    for (const field of root.querySelectorAll("[data-row]")) {
+      field.addEventListener("change", () => {
+        const tile = this.#tile(field);
+        if (!tile) return;
+        switch (field.dataset.row) {
+          case "tint": return setTint(tile, field.value);
+          case "blend": return setBlend(tile, field.value);
+          case "layer": return setLayer(tile, field.value);
+          case "rotation": return setRotation(tile, field.value);
+        }
       });
     }
 
@@ -286,7 +421,8 @@ export class OverlayPalette extends ApplicationV2 {
       if (!el) return;
       const card = this.#card(el);
       const v = this.#selected(card);
-      ev.dataTransfer.setData("text/plain", JSON.stringify(overlayDragData({ src: v.src, name: v.file, cardId: card.id })));
+      const data = overlayDragData({ src: v.src, name: v.file, cardId: card.id }, this.#look);
+      ev.dataTransfer.setData("text/plain", JSON.stringify(data));
     });
   }
 
@@ -296,7 +432,7 @@ export class OverlayPalette extends ApplicationV2 {
   }
 
   #tile(el) {
-    const id = el.closest(".op-row")?.dataset.tile;
+    const id = el.closest(".op-row-wrap")?.dataset.tile;
     return canvas?.scene?.tiles.get(id);
   }
 
@@ -309,9 +445,27 @@ export class OverlayPalette extends ApplicationV2 {
     el.replaceWith(tmp.firstElementChild);
   }
 
+  /** Get out of the way, let the GM drag a rectangle over the map, then come back. */
+  async #withRect(label, fn) {
+    if (!canvas?.scene) return ui.notifications.warn("View a scene first.");
+    await this.minimize();
+    let rect = null;
+    try {
+      rect = await pickRect({ label });
+    } finally {
+      await this.maximize();
+    }
+    if (rect) await fn(rect);
+    else ui.notifications.info("Nothing placed.");
+  }
+
+  /* -------------------------------------------- */
+  /*  Actions                                      */
+  /* -------------------------------------------- */
+
   static #onFolder(event, target) {
     this.#ui.tab = target.dataset.tab;
-    game.settings.set(MODULE_ID, "ui", { ...this.#ui });
+    this.#saveUi();
     this.render();
   }
 
@@ -335,8 +489,67 @@ export class OverlayPalette extends ApplicationV2 {
     const v = this.#selected(card);
     target.classList.add("added");
     setTimeout(() => target.classList.remove("added"), 600);
-    await addOverlay({ src: v.src, name: v.file, cardId: card.id }, this.#ui);
+    await addOverlay({ src: v.src, name: v.file, cardId: card.id }, { ...this.#ui, ...this.#look });
     ui.notifications.info(`${v.file} added to ${canvas.scene.name}${this.#ui.hidden ? " (hidden)" : ""}.`);
+  }
+
+  static async #onDraw(event, target) {
+    // The crop button sits inside the thumb, which is itself the "cover the scene" button.
+    event.stopPropagation();
+    const card = this.#card(target);
+    const v = this.#selected(card);
+    await this.#withRect(
+      `Drag a rectangle for ${v.file}. Escape to cancel.`,
+      (rect) => addOverlay({ src: v.src, name: v.file, cardId: card.id }, { ...this.#ui, ...this.#look, rect })
+    );
+  }
+
+  static #onClearTint() {
+    this.#ui.tint = NO_TINT;
+    this.#saveUi();
+    this.render();
+  }
+
+  static #onDetail(event, target) {
+    const id = target.closest(".op-row-wrap")?.dataset.tile;
+    if (!id) return;
+    if (this.#open.has(id)) this.#open.delete(id);
+    else this.#open.add(id);
+    this.#keepScroll = true;
+    this.render();
+  }
+
+  static async #onReplace(event, target) {
+    const tile = this.#tile(target);
+    if (!tile) return;
+    await this.#withRect(`Drag a new rectangle for ${tile.name}. Escape to cancel.`, (rect) => setRect(tile, rect));
+  }
+
+  static #onFit(event, target) {
+    const tile = this.#tile(target);
+    if (tile) fitToScene(tile);
+  }
+
+  static #onRaise(event, target) {
+    const tile = this.#tile(target);
+    if (tile) restack(tile, "up");
+  }
+
+  static #onLower(event, target) {
+    const tile = this.#tile(target);
+    if (tile) restack(tile, "down");
+  }
+
+  static #onSelect(event, target) {
+    const tile = this.#tile(target);
+    if (!tile) return;
+    selectOnCanvas(tile);
+    this.minimize();
+  }
+
+  static #onRowClearTint(event, target) {
+    const tile = this.#tile(target);
+    if (tile) setTint(tile, NO_TINT);
   }
 
   static #onToggle(event, target) {
@@ -355,11 +568,55 @@ export class OverlayPalette extends ApplicationV2 {
 
   static async #onRemoveAll() {
     const overlays = sceneOverlays();
-    const ok = await foundry.applications.api.DialogV2.confirm({
+    const ok = await DialogV2.confirm({
       window: { title: "Remove all overlays" },
       content: `<p>Remove all ${overlays.length} overlays from ${escapeHtml(canvas.scene.name)}?</p>`
     });
     if (ok) await Promise.all(overlays.map((t) => removeOverlay(t, { fade: this.#ui.fade })));
+  }
+
+  static async #onSavePreset() {
+    const overlays = sceneOverlays();
+    if (!overlays.length) return;
+    const name = await DialogV2.prompt({
+      window: { title: "Save these overlays as a preset" },
+      content: `<p>A name for the ${overlays.length} overlays on ${escapeHtml(canvas.scene.name)}.</p>
+        <input type="text" name="name" placeholder="Storm" autofocus>`,
+      ok: { label: "Save", callback: (ev, button) => button.form.elements.name.value }
+    }).catch(() => null);
+    if (!name?.trim()) return;
+    const existing = getPreset(name);
+    if (existing) {
+      const ok = await DialogV2.confirm({
+        window: { title: "Replace the preset" },
+        content: `<p>"${escapeHtml(existing.name)}" already holds ${existing.entries.length} overlays. Replace it?</p>`
+      });
+      if (!ok) return;
+    }
+    await savePreset(name, overlays, sceneRect());
+    ui.notifications.info(`Saved "${name.trim()}" with ${overlays.length} overlays.`);
+    this.render();
+  }
+
+  static async #onApplyPreset(event, target) {
+    if (!canvas?.scene) return ui.notifications.warn("View a scene first.");
+    const preset = getPreset(target.closest(".op-preset")?.dataset.preset);
+    if (!preset) return;
+    const added = await applyPreset(preset, { hidden: this.#ui.hidden ? true : null, fade: this.#ui.fade });
+    ui.notifications.info(`${preset.name}: ${added} overlays on ${canvas.scene.name}.`);
+  }
+
+  static async #onDeletePreset(event, target) {
+    const name = target.closest(".op-preset")?.dataset.preset;
+    const preset = getPreset(name);
+    if (!preset) return;
+    const ok = await DialogV2.confirm({
+      window: { title: "Forget the preset" },
+      content: `<p>Forget "${escapeHtml(preset.name)}"? The overlays already on scenes stay where they are.</p>`
+    });
+    if (!ok) return;
+    await deletePreset(name);
+    this.render();
   }
 
   static async #onRescan() {

@@ -13,18 +13,26 @@ globalThis.Hooks = {
 };
 globalThis.foundry = {
   applications: {
-    api: { ApplicationV2, DialogV2: { confirm: async () => true } },
+    api: { ApplicationV2, DialogV2: { confirm: async () => true, prompt: async () => "" } },
     apps: { FilePicker: { implementation: { browse: async () => ({ dirs: [], files: [] }) } } },
     instances: new Map()
-  }
+  },
+  utils: { getProperty: (o, p) => p.split(".").reduce((v, k) => v?.[k], o) }
 };
+
+// Registered settings and the values written to them, so anything that stores
+// state (presets) can be exercised rather than just loaded.
 const settings = new Map();
+const values = new Map();
 globalThis.game = {
   user: { isGM: true },
   settings: {
     register(ns, key, cfg) { settings.set(`${ns}.${key}`, cfg); },
-    get(ns, key) { return settings.get(`${ns}.${key}`)?.default; },
-    set() {}
+    get(ns, key) {
+      const id = `${ns}.${key}`;
+      return values.has(id) ? values.get(id) : settings.get(id)?.default;
+    },
+    async set(ns, key, value) { values.set(`${ns}.${key}`, value); return value; }
   },
   keybindings: { register() {} },
   modules: new Map([["overlay-palette", {}]])
@@ -32,4 +40,4 @@ globalThis.game = {
 globalThis.ui = { notifications: { info() {}, warn() {}, error() {} } };
 globalThis.canvas = null;
 
-export { hooks, settings };
+export { hooks, settings, values };
