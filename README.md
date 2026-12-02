@@ -4,6 +4,10 @@ A GM menu for animated overlays in Foundry VTT v14: rain, fog, moonlight through
 
 Open it from the **Tiles** controls (the cloud-and-rain button), or bind a key under *Configure Controls*.
 
+![Dragging a rectangle for an ember loop, covering the hall in fog on Screen, retinting it blue, saving the pair as a preset and putting them back in one click](docs/demo.gif)
+
+Every loop and the floor in that recording were generated for it, since the module ships no artwork of its own.
+
 ## Browsing
 
 - **One tab per folder** under the effects folder (default `assets/effects`), plus **In this scene**.
