@@ -4,9 +4,9 @@ A GM menu for animated overlays in Foundry VTT v14: rain, fog, moonlight through
 
 Open it from the **Tiles** controls (the cloud-and-rain button), or bind a key under *Configure Controls*.
 
-![Dragging a rectangle for an ember loop, covering the hall in fog on Screen, retinting it blue, saving the pair as a preset and putting them back in one click](docs/demo.gif)
+![A forest clearing: embers dropped into a rectangle around the fire ring, fireflies and fog over the whole scene, the fog retinted cold, then rain and lightning, and the whole storm cleared and restored from one preset](docs/demo.webp)
 
-Every loop and the floor in that recording were generated for it, since the module ships no artwork of its own.
+The map and every loop in that recording were generated for it, since the module ships no artwork of its own.
 
 ## Browsing
 
@@ -22,7 +22,7 @@ Three ways, because a scene that is a map and a scene that is a painting want di
 - **The crop button** on a card hands you a crosshair: drag a rectangle over the map and the loop goes in that rectangle. This is the one for painted scenes, where a fire belongs in the hearth and nowhere else. Escape cancels.
 - **Drag** the card onto the map to drop it at its own size (Alt drops it hidden).
 
-**Add hidden** places it so you can reveal it later; **Fade** fades it in and out instead of popping. Stretch to fit is the default; *Keep shape* preserves a 16:9 loop's proportions, and since Foundry never crops a tile, it spills past the area on a rectangle of another shape.
+**Add hidden** places it so you can reveal it later; **Fade** fades it in and out instead of popping. Foundry draws a hidden overlay for you at half opacity, as it does any hidden placeable for a GM, so it does not go invisible on your own screen. It is not drawn for players. Stretch to fit is the default; *Keep shape* preserves a 16:9 loop's proportions, and since Foundry never crops a tile, it spills past the area on a rectangle of another shape.
 
 ## Tint, blend and layer
 
