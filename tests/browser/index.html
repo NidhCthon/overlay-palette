@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Overlay Palette canvas tests</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 24px 32px; background: #14161a; color: #e8e8ea; font: 13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
+  h1 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+  p.lede { margin: 0 0 20px; color: #9aa0a8; max-width: 70ch; }
+  #stageHost { position: absolute; left: -4000px; top: 0; }
+  #out { white-space: pre-wrap; }
+  #summary { margin: 0 0 16px; font-weight: 600; }
+  .pass { color: #7fe08a; } .fail { color: #ff8b7f; } .detail { color: #8d939b; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/pixi.js@7.4.3/dist/pixi.min.js"></script>
+</head>
+<body>
+<h1>Overlay Palette canvas tests</h1>
+<p class="lede">
+  The parts that need a real PIXI canvas: the rectangle picker's pointer maths
+  and the blend modes pushed onto a tile's mesh. PIXI here is 7.4.3, the version
+  Foundry v14 bundles. Serve the repository root and open
+  <code>/tests/browser/</code>; see tests/README.md.
+</p>
+<div id="stageHost"></div>
+<p id="summary">running…</p>
+<div id="out"></div>
+
+<script type="module">
+import { pickRect } from "../../scripts/rect-picker.js";
+import { applyBlend, applyBlendToScene, pixiBlend, registerBlendHooks } from "../../scripts/blend.js";
+import { MODULE_ID } from "../../scripts/constants.js";
+
+const out = document.getElementById("out");
+const summary = document.getElementById("summary");
+const results = [];
+const log = (ok, name, detail = "") => {
+  results.push({ ok, name, detail });
+  out.innerHTML = results.map((r) =>
+    `<span class="${r.ok ? "pass" : "fail"}">${r.ok ? "PASS" : "FAIL"}</span>  ${r.name}` +
+    (r.detail ? `\n      <span class="detail">${r.detail}</span>` : "")
+  ).join("\n");
+};
+
+// --- the slice of Foundry these two files touch ---------------------------
+const app = new PIXI.Application({ width: 800, height: 600, resolution: 1, backgroundColor: 0x202430 });
+document.getElementById("stageHost").appendChild(app.view);
+const controls = new PIXI.Container();
+app.stage.addChild(controls);
+
+let noticesOpen = 0;
+const hooked = [];
+globalThis.ui = {
+  notifications: {
+    info: () => { noticesOpen++; return { remove: () => { noticesOpen--; } }; },
+    warn: () => ({ remove: () => {} })
+  }
+};
+globalThis.Hooks = { on: (name, fn) => hooked.push({ name, fn }) };
+globalThis.canvas = { ready: true, app, stage: app.stage, controls, tiles: { placeables: [] } };
+
+// --- helpers --------------------------------------------------------------
+const at = (sx, sy) => { const b = app.view.getBoundingClientRect(); return { clientX: b.left + sx, clientY: b.top + sy }; };
+const fire = (target, type, init) =>
+  target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, ...init }));
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+async function drag(from, to) {
+  const picked = pickRect({ label: "test" });
+  await tick();
+  fire(app.view, "pointerdown", at(...from));
+  fire(window, "pointermove", at(...to));
+  fire(window, "pointerup", at(...to));
+  return picked;
+}
+
+const near = (a, b, tol = 0.75) => Math.abs(a - b) <= tol;
+const sameRect = (got, want) =>
+  !!got && near(got.x, want.x) && near(got.y, want.y) && near(got.width, want.width) && near(got.height, want.height);
+const show = (r) => r ? `x${r.x} y${r.y} w${r.width} h${r.height}` : "null";
+
+/** A tile placeable, as much of one as blend.js looks at. */
+const fakeTile = (flags, { mesh = new PIXI.Sprite() } = {}) => ({
+  mesh,
+  document: { getFlag: (scope, key) => (scope === MODULE_ID ? flags[key] : undefined) }
+});
+
+// --- the rectangle picker -------------------------------------------------
+async function rectPickerTests() {
+  app.stage.scale.set(1); app.stage.position.set(0, 0);
+  let got = await drag([100, 80], [300, 200]);
+  log(sameRect(got, { x: 100, y: 80, width: 200, height: 120 }),
+    "an untransformed stage maps one screen pixel to one scene pixel",
+    `got ${show(got)}, want x100 y80 w200 h120`);
+
+  // The everyday case: the GM has zoomed and panned the map.
+  app.stage.scale.set(0.5); app.stage.position.set(-200, -100);
+  got = await drag([100, 80], [300, 200]);
+  log(sameRect(got, { x: 600, y: 360, width: 400, height: 240 }),
+    "a zoomed and panned canvas goes through the stage transform",
+    `got ${show(got)}, want x600 y360 w400 h240`);
+
+  got = await drag([300, 200], [100, 80]);
+  log(sameRect(got, { x: 600, y: 360, width: 400, height: 240 }),
+    "dragging from the opposite corner gives the same rectangle",
+    `got ${show(got)}, want x600 y360 w400 h240`);
+
+  // A canvas whose CSS size differs from its backing store, as browser zoom does.
+  // No requestAnimationFrame: a background page never fires one, and
+  // getBoundingClientRect forces the layout this needs anyway.
+  app.stage.scale.set(1); app.stage.position.set(0, 0);
+  app.view.style.width = "400px"; app.view.style.height = "300px";
+  app.view.getBoundingClientRect();
+  got = await drag([50, 40], [150, 100]);
+  app.view.style.width = ""; app.view.style.height = "";
+  log(sameRect(got, { x: 100, y: 80, width: 200, height: 120 }),
+    "a CSS-scaled canvas still reports scene pixels",
+    `got ${show(got)}, want x100 y80 w200 h120`);
+
+  // Foundry builds its renderer with resolution = devicePixelRatio when the
+  // core pixelRatioResolutionScaling setting is on, and autoDensity true
+  // (foundry.mjs, Canvas##configureCanvasSettings). The CSS box then stays the
+  // logical size while the backing store doubles, so the two cancel.
+  async function hiDpi({ resolution, autoDensity, from, to }) {
+    const hi = new PIXI.Application({ width: 800, height: 600, resolution, autoDensity, backgroundColor: 0x202430 });
+    document.getElementById("stageHost").appendChild(hi.view);
+    const hiControls = new PIXI.Container();
+    hi.stage.addChild(hiControls);
+    const saved = globalThis.canvas;
+    globalThis.canvas = { ready: true, app: hi, stage: hi.stage, controls: hiControls, tiles: { placeables: [] } };
+    const b = hi.view.getBoundingClientRect();
+    const picked = pickRect({ label: "test" });
+    await tick();
+    fire(hi.view, "pointerdown", { clientX: b.left + from[0], clientY: b.top + from[1] });
+    fire(window, "pointerup", { clientX: b.left + to[0], clientY: b.top + to[1] });
+    const rect = await picked;
+    globalThis.canvas = saved;
+    hi.view.remove();
+    hi.destroy(false);
+    return rect;
+  }
+
+  got = await hiDpi({ resolution: 2, autoDensity: true, from: [100, 80], to: [300, 200] });
+  log(sameRect(got, { x: 100, y: 80, width: 200, height: 120 }),
+    "Foundry's HiDPI renderer is not counted twice",
+    `got ${show(got)}, want x100 y80 w200 h120`);
+
+  // Without autoDensity the canvas really is displayed at its backing-store
+  // size, so the same CSS pixels cover half the scene. A different answer from
+  // the same formula, which is what guards the divide-by-resolution step.
+  got = await hiDpi({ resolution: 2, autoDensity: false, from: [100, 80], to: [300, 200] });
+  log(sameRect(got, { x: 50, y: 40, width: 100, height: 60 }),
+    "resolution 2 without autoDensity reports half the distance, as the geometry says",
+    `got ${show(got)}, want x50 y40 w100 h60`);
+
+  got = await drag([100, 80], [110, 88]);
+  log(got === null, "a drag too small to mean anything comes back null", `got ${show(got)}`);
+
+  let picked = pickRect({ label: "test" });
+  await tick();
+  fire(app.view, "pointerdown", at(100, 80));
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  log(await picked === null, "Escape cancels a drag in progress");
+
+  picked = pickRect({ label: "test" });
+  await tick();
+  fire(app.view, "pointerdown", { ...at(100, 80), button: 2 });
+  log(await picked === null, "a right-click cancels instead of starting a rectangle");
+
+  log(controls.children.length === 0, "the preview Graphics is cleaned up",
+    `${controls.children.length} children left on the controls layer`);
+  log(noticesOpen === 0, "every notification is dismissed", `${noticesOpen} still open`);
+  log(app.view.style.cursor === "" || app.view.style.cursor === "default",
+    "the crosshair cursor is put back", `cursor is "${app.view.style.cursor}"`);
+
+  let sawPointer = false;
+  const spy = () => { sawPointer = true; };
+  app.view.addEventListener("pointerdown", spy);
+  fire(app.view, "pointerdown", at(400, 300));
+  app.view.removeEventListener("pointerdown", spy);
+  log(sawPointer, "pointer events reach the page again once picking ends");
+
+  const first = pickRect({ label: "first" });
+  await tick();
+  const second = pickRect({ label: "second" });
+  await tick();
+  const firstResult = await first;
+  fire(app.view, "pointerdown", at(100, 80));
+  fire(window, "pointerup", at(300, 200));
+  const secondResult = await second;
+  log(firstResult === null && sameRect(secondResult, { x: 100, y: 80, width: 200, height: 120 }),
+    "opening a second pick cancels the first",
+    `first ${show(firstResult)}, second ${show(secondResult)}`);
+  log(noticesOpen === 0, "no notification survives a superseded pick", `${noticesOpen} still open`);
+}
+
+// --- blend modes ----------------------------------------------------------
+function blendTests() {
+  const { ADD, SCREEN, NORMAL } = PIXI.BLEND_MODES;
+  log([ADD, SCREEN, NORMAL].every((v) => Number.isInteger(v)) && new Set([ADD, SCREEN, NORMAL]).size === 3,
+    "PIXI 7.4.3 has distinct ADD, SCREEN and NORMAL constants",
+    `NORMAL ${NORMAL}, ADD ${ADD}, SCREEN ${SCREEN}`);
+
+  log(pixiBlend("add") === ADD && pixiBlend("screen") === SCREEN && pixiBlend("normal") === NORMAL,
+    "each stored name maps to its PIXI constant");
+  log(pixiBlend("Screen") === SCREEN && pixiBlend("  add ") === ADD,
+    "a stored name is matched whatever its case or padding");
+  log(pixiBlend(undefined) === NORMAL && pixiBlend(null) === NORMAL
+    && pixiBlend("multiply") === NORMAL && pixiBlend(7) === NORMAL,
+    "a missing or unknown mode falls back to Normal");
+
+  let tile = fakeTile({ overlay: true, blend: "screen" });
+  applyBlend(tile);
+  log(tile.mesh.blendMode === SCREEN, "Screen reaches the mesh", `blendMode is ${tile.mesh.blendMode}`);
+
+  tile = fakeTile({ overlay: true, blend: "add" });
+  applyBlend(tile);
+  log(tile.mesh.blendMode === ADD, "Add reaches the mesh", `blendMode is ${tile.mesh.blendMode}`);
+
+  // A tile someone else put down must be left exactly as core drew it.
+  tile = fakeTile({ blend: "screen" });
+  tile.mesh.blendMode = NORMAL;
+  applyBlend(tile);
+  log(tile.mesh.blendMode === NORMAL, "a tile without the overlay flag is left alone",
+    `blendMode is ${tile.mesh.blendMode}`);
+
+  let threw = null;
+  try {
+    applyBlend(undefined);
+    applyBlend({});
+    applyBlend({ mesh: new PIXI.Sprite() });
+    applyBlend({ mesh: new PIXI.Sprite(), document: {} });
+  } catch (err) { threw = err; }
+  log(!threw, "a tile with no mesh, document or getFlag does not throw", threw ? String(threw) : "");
+
+  const mine = fakeTile({ overlay: true, blend: "screen" });
+  const theirs = fakeTile({});
+  theirs.mesh.blendMode = NORMAL;
+  globalThis.canvas.tiles.placeables = [mine, theirs];
+  applyBlendToScene();
+  log(mine.mesh.blendMode === SCREEN && theirs.mesh.blendMode === NORMAL,
+    "a scene sweep touches only the overlays");
+
+  globalThis.canvas.tiles.placeables = [];
+  registerBlendHooks();
+  const names = hooked.map((h) => h.name);
+  log(["drawTile", "refreshTile", "canvasReady"].every((n) => names.includes(n)),
+    "drawTile, refreshTile and canvasReady are all hooked", `hooked ${names.join(", ")}`);
+}
+
+// --- go -------------------------------------------------------------------
+(async () => {
+  try {
+    await rectPickerTests();
+    blendTests();
+  } catch (err) {
+    log(false, "the harness itself threw", String(err?.stack ?? err));
+  }
+  const failed = results.filter((r) => !r.ok).length;
+  summary.innerHTML = failed
+    ? `<span class="fail">${failed} of ${results.length} failed</span>`
+    : `<span class="pass">all ${results.length} passed</span>`;
+  document.title = failed ? `${failed} FAILED` : `all ${results.length} passed`;
+  window.__results = results;
+  window.__done = true;
+})();
+</script>
+</body>
+</html>

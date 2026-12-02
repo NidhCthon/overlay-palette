@@ -62,6 +62,14 @@ node --test tests/*.test.mjs
 
 A bare `tests/` argument fails with one misleading failure, so pass the glob. The file naming, the tile data, the rectangle maths and the presets are plain functions over plain data, so they run in node without Foundry.
 
+The rectangle picker and the blend modes need a real canvas, so they have a suite of their own against PIXI 7.4.3, the version Foundry v14 bundles:
+
+```
+node tools/serve.mjs
+```
+
+Then open <http://127.0.0.1:8743/tests/browser/index.html>, which runs on load and puts the result in the page title. [tests/README.md](tests/README.md) says what each suite covers and what neither one can.
+
 ```
 node tools/deploy.mjs              # install and restart Foundry (refuses while people are connected)
 node tools/deploy.mjs --no-restart # scripts/styles only; players reload
